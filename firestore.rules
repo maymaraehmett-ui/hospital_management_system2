@@ -1,0 +1,68 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isAdmin() {
+      return signedIn() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+    function isDoctor() {
+      return signedIn() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'doctor';
+    }
+    match /users/{userId} {
+      allow create: if signedIn() && request.auth.uid == userId &&
+        request.resource.data.role == 'patient';
+      allow read: if signedIn() && (request.auth.uid == userId || isAdmin() || isDoctor());
+      allow update: if isAdmin() || (signedIn() && request.auth.uid == userId &&
+        request.resource.data.role == resource.data.role &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name', 'phone', 'dateOfBirth', 'address', 'preferences'
+        ]));
+      allow delete: if isAdmin();
+    }
+    match /appointments/{appointmentId} {
+      allow create: if signedIn() &&
+        request.resource.data.patientId == request.auth.uid &&
+        request.resource.data.status == 'Pending' &&
+        request.resource.data.doctorName is string &&
+        request.resource.data.department is string &&
+        request.resource.data.reason is string &&
+        request.resource.data.date is timestamp;
+      allow read: if signedIn() &&
+        (resource.data.patientId == request.auth.uid || isAdmin() ||
+          (isDoctor() && resource.data.doctorUid == request.auth.uid));
+      allow update: if isAdmin() ||
+        (isDoctor() && resource.data.doctorUid == request.auth.uid &&
+          request.resource.data.status in ['Pending', 'Confirmed', 'Rescheduled', 'Cancelled'] &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+        (signedIn() && resource.data.patientId == request.auth.uid &&
+          ((request.resource.data.status == 'Cancelled' &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+           (request.resource.data.status == 'Rescheduled' &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'date', 'time', 'updatedAt']) &&
+            request.resource.data.date is timestamp &&
+            request.resource.data.time is string)));
+      allow delete: if isAdmin();
+    }
+    match /doctors/{doctorId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+    match /departments/{departmentId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+    match /supportRequests/{requestId} {
+      allow create: if signedIn() &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.subject is string &&
+        request.resource.data.subject.size() > 0 &&
+        request.resource.data.message is string &&
+        request.resource.data.message.size() > 0;
+      allow read: if signedIn() &&
+        (resource.data.userId == request.auth.uid || isAdmin());
+      allow update, delete: if isAdmin();
+    }
+  }
+}
